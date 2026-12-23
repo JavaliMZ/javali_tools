@@ -1,18 +1,20 @@
-import os
 import re
 import json
-from tabulate import tabulate  # type: ignore
-from termcolor import colored  # type: ignore
+from pathlib import Path
+
+from rich.text import Text
+
+from .presentation import console, safe, table
 
 
 class NmapParser:
     def __init__(self, file_path):
-        self.file_path = file_path
+        self.file_path = Path(file_path)
         self.data = []
         self.cve_pattern = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
 
     def parse_file(self):
-        with open(self.file_path, "r") as file:
+        with self.file_path.open("r", encoding="utf-8", errors="replace") as file:
             for line in file:
                 if self.is_relevant_info_from_line(line):
                     self.parse_line(line)
@@ -20,7 +22,7 @@ class NmapParser:
 
     @staticmethod
     def is_relevant_info_from_line(line):
-        return not line.startswith("#") or "Host" in line
+        return not line.lstrip().startswith("#")
 
     def parse_line(self, line):
         ip, ports = self.extract_ip_and_ports(line)
@@ -31,7 +33,7 @@ class NmapParser:
     @staticmethod
     def extract_ip_and_ports(line):
         parts = line.split()
-        if len(parts) < 2:
+        if len(parts) < 2 or not parts[0].startswith("Host:"):
             return None, []
 
         ip = parts[1]
@@ -39,7 +41,7 @@ class NmapParser:
         if "Ports:" not in line:
             return ip, []
 
-        ports_info = line.split("Ports: ")[1]
+        ports_info = line.split("Ports:", 1)[1].strip()
         ports = ports_info.split(",")
 
         return ip, ports
@@ -70,19 +72,31 @@ class NmapParser:
 
 class CensysParser:
     def __init__(self, file_path):
-        self.file_path = file_path
+        self.file_path = Path(file_path)
         self.data = []
 
     def parse_file(self):
-        with open(self.file_path, "r") as file:
+        with self.file_path.open("r", encoding="utf-8") as file:
             json_data = json.load(file)
 
-        for entry in json_data:
-            ip = entry.get("ip", "N/A")
+        if not isinstance(json_data, list):
+            raise ValueError(f"Censys file must contain a JSON array: {self.file_path}")
 
-            for service in entry.get("services", []):
+        for entry in json_data:
+            if not isinstance(entry, dict):
+                raise ValueError(f"Censys entry must be an object: {self.file_path}")
+            ip = entry.get("ip", "N/A")
+            services = entry.get("services", [])
+            if not isinstance(services, list):
+                raise ValueError(
+                    f"Censys services must be an array: {self.file_path}"
+                )
+
+            for service in services:
+                if not isinstance(service, dict):
+                    raise ValueError(f"Censys service must be an object: {self.file_path}")
                 port = service.get("port", "N/A")
-                protocol = service.get("transport_protocol", "N/A")
+                protocol = str(service.get("transport_protocol", "N/A"))
                 extended_service_name = service.get("extended_service_name", "N/A")
 
                 self.data.append({
@@ -90,7 +104,7 @@ class CensysParser:
                     "Port": port,
                     "Protocol": protocol.lower(),
                     "State": "open",
-                    "Service": extended_service_name.lower(),
+                    "Service": str(extended_service_name).lower(),
                     "Info": "",
                     "CVEs": "N/A"
                 })
@@ -114,19 +128,24 @@ class ReportGenerator:
             entry.get("CVEs") != "N/A" for entry in self.all_data
         )
 
-        table = [
-            [
-                colored(line["IP"], "magenta"),
-                line["Port"],
-                colored(line["Protocol"], "green"),
-                line["State"],
-                colored(line["Service"], "yellow"),
-                line["Info"]
-            ] + ([line["CVEs"]] if has_cves else [])
-            for line in self.all_data
-        ]
+        report = table("Network Service Inventory", "IP", "Port", "Protocol", "State", "Service", "Info")
+        if has_cves:
+            report.add_column("CVEs")
 
-        print(tabulate(table, tablefmt="presto", numalign="left"))
+        for line in self.all_data:
+            state_style = "green" if line["State"] == "open" else "yellow"
+            row = [
+                safe(line["IP"]),
+                safe(line["Port"]),
+                safe(line["Protocol"].upper()),
+                Text(str(line["State"]), style=state_style),
+                safe(line["Service"]),
+                safe(line["Info"] or "—"),
+            ]
+            if has_cves:
+                row.append(safe(line["CVEs"]))
+            report.add_row(*row)
+        console.print(report)
 
     def print_zip_table(self):
         ip_data = {}
@@ -140,42 +159,49 @@ class ReportGenerator:
             protocol = entry["Protocol"].upper()
 
             if ip not in ip_data:
-                ip_data[ip] = {"TCP": [], "UDP": []}
+                ip_data[ip] = {}
 
-            ip_data[ip][protocol].append(port)
+            ip_data[ip].setdefault(protocol, []).append(port)
 
+        report = table("Compact Open Ports", "Host", "Protocol", "Ports")
         for ip, protocols in ip_data.items():
             for protocol, ports in protocols.items():
                 if ports:
-                    ports_str = ", ".join(sorted(set(map(str, ports))), key=int)
-                    print(
-                        f"{colored(ip, 'magenta')} | "
-                        f"{colored(protocol, 'green')} | "
-                        f"{colored(ports_str, 'cyan')}"
+                    ports_str = ", ".join(
+                        sorted(
+                            set(map(str, ports)),
+                            key=lambda value: (not value.isdigit(), value),
+                        )
                     )
+                    report.add_row(safe(ip), safe(protocol), safe(ports_str))
+        console.print(report)
 
 
 
 class FileManager:
+    IGNORED_DIRECTORIES = {
+        ".git", ".venv", ".tox", ".nox", ".agents", ".codex",
+        ".tmp", ".temp", "build", "dist",
+    }
+
     @staticmethod
-    def get_files_paths_to_parse():
-        current_directory = os.getcwd()
-
-        files_paths_to_parse = []
-
-        for filename in os.listdir(current_directory):
-            filepath = os.path.join(current_directory, filename)
-
-            if (
-                os.path.isfile(filepath)
-                and filename.lower().endswith((".gnmap", ".json"))
-            ):
-                files_paths_to_parse.append(filepath)
+    def get_files_paths_to_parse(directory=None):
+        current_directory = Path(directory or Path.cwd())
+        files_paths_to_parse = sorted(
+            path
+            for path in current_directory.rglob("*")
+            if path.is_file()
+            and path.suffix.lower() in {".gnmap", ".json"}
+            and not any(
+                part in FileManager.IGNORED_DIRECTORIES
+                for part in path.relative_to(current_directory).parts[:-1]
+            )
+        )
 
         if not files_paths_to_parse:
             raise RuntimeError("No .gnmap or .json files found to parse.")
 
-        return sorted(files_paths_to_parse)
+        return files_paths_to_parse
 
 
 class ParserManager:
@@ -191,7 +217,7 @@ class ParserManager:
 
     @classmethod
     def parse(cls, file_path):
-        _, ext = os.path.splitext(file_path.lower())
+        ext = Path(file_path).suffix.lower()
 
         parser_class = cls.PARSERS.get(ext)
 

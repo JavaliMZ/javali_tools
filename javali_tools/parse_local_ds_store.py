@@ -3,6 +3,13 @@ import os
 import re
 import struct
 
+from rich.text import Text
+
+try:
+    from .presentation import print_panel, safe, table
+except ImportError:  # pragma: no cover - supports direct script execution
+    from presentation import print_panel, safe, table
+
 
 class ParsingError(Exception):
     pass
@@ -139,7 +146,7 @@ class DS_Store(DataBlock):
             try:
                 root = self.__get_block(dsdb_id)
                 root_id, = struct.unpack('>I', root.offset_read(4))
-                filenames.extend(self.traverse(root_id))
+                filenames.extend(self.traverse(root_id, set()))
             except Exception:
                 pass
 
@@ -147,7 +154,7 @@ class DS_Store(DataBlock):
         if not filenames:
             for block_id in self.toc.values():
                 try:
-                    filenames.extend(self.traverse(block_id))
+                    filenames.extend(self.traverse(block_id, set()))
                 except Exception:
                     continue
 
@@ -157,7 +164,12 @@ class DS_Store(DataBlock):
 
         return filenames
 
-    def traverse(self, block_id):
+    def traverse(self, block_id, visited=None):
+        if visited is None:
+            visited = set()
+        if block_id in visited:
+            return []
+        visited.add(block_id)
         filenames = []
         node = self.__get_block(block_id)
 
@@ -167,12 +179,12 @@ class DS_Store(DataBlock):
         if next_pointer > 0:
             for _ in range(count):
                 child_id, = struct.unpack('>I', node.offset_read(4))
-                filenames.extend(self.traverse(child_id))
+                filenames.extend(self.traverse(child_id, visited))
                 filename = node.read_filename()
                 if filename:
                     filenames.append(filename)
 
-            filenames.extend(self.traverse(next_pointer))
+            filenames.extend(self.traverse(next_pointer, visited))
         else:
             for _ in range(count):
                 filename = node.read_filename()
@@ -199,7 +211,10 @@ class DS_Store(DataBlock):
 
 def parse_local_file(file_path):
     if not os.path.isfile(file_path):
-        print(f"[-] File not found: {file_path}")
+        print_panel(
+            "DS_Store Parser",
+            Text(f"File not found: {file_path}", style="bold red"),
+        )
         return
 
     try:
@@ -213,14 +228,27 @@ def parse_local_file(file_path):
         unique_files = list(dict.fromkeys(extracted))
 
         if unique_files:
-            print(f"[+] Successfully extracted {len(unique_files)} items from {file_path}:\n")
+            report = table("Extracted Finder Items", "Name", expand=False)
             for name in unique_files:
-                print(f"  - {name}")
+                report.add_row(safe(name))
+            print_panel(
+                "DS_Store Parser",
+                report,
+                subtitle=f"{len(unique_files)} item(s) extracted from {file_path}",
+            )
         else:
-            print(f"[!] File parsed successfully, but no file/folder records were found in {file_path}.")
+            print_panel(
+                "DS_Store Parser",
+                Text("No file or folder records were found.", style="yellow"),
+                subtitle=f"Parsed successfully: {file_path}",
+            )
 
     except Exception as e:
-        print(f"[-] Parsing failed: {e}")
+        print_panel(
+            "DS_Store Parser",
+            Text(f"Parsing failed: {e}", style="bold red"),
+            subtitle=str(file_path),
+        )
 
 
 if __name__ == '__main__':

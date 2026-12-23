@@ -1,15 +1,19 @@
 import json
 import subprocess
-import os
-from tabulate import tabulate  # type: ignore
+import sys
+import shutil
+from pathlib import Path
+from functools import wraps
 from datetime import datetime
-from termcolor import colored  # type: ignore
-from pwn import log
+from rich.text import Text
+
+from .presentation import console, safe, table
 
 INSECURE_TLS = {"tls10", "tls11"}
 
 
 def try_except(func):
+    @wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
@@ -25,12 +29,16 @@ def get_system_command(command_list):
     result = subprocess.run(
         command_list,
         capture_output=True,
-        text=True
+        text=True,
+        check=False,
     )
 
     stdout = result.stdout.strip()
     stderr = result.stderr.strip()
 
+    if result.returncode != 0:
+        detail = stderr or stdout or f"exit status {result.returncode}"
+        raise RuntimeError(f"command failed: {detail.strip()}")
     return stdout, stderr
 
 
@@ -42,7 +50,13 @@ def format_date(date_str):
 
 @try_except
 def run_check_tls_cert(host):
-    binary_path = os.path.expanduser("~/go/bin/check-tls-cert")
+    binary_path = shutil.which("check-tls-cert")
+    if binary_path is None:
+        fallback = str(Path.home() / "go" / "bin" / "check-tls-cert")
+        if shutil.which(fallback):
+            binary_path = fallback
+    if binary_path is None:
+        return "check-tls-cert not found"
 
     command = [binary_path, "net", "-H", host]
     stdout, stderr = get_system_command(command)
@@ -52,17 +66,9 @@ def run_check_tls_cert(host):
         output = f"{output}\n{stderr}".strip()
 
     if not output:
-        return colored("No output from check-tls-cert", "yellow")
+        return "No output from check-tls-cert"
 
     output = output.replace("\n", " | ")
-
-    upper = output.upper()
-    if "CRITICAL" in upper:
-        return colored(output, "red")
-    if "WARNING" in upper:
-        return colored(output, "yellow")
-    if "OK" in upper:
-        return colored(output, "green")
 
     return output
 
@@ -70,11 +76,11 @@ def run_check_tls_cert(host):
 @try_except
 def parse_line_info(parsed_data, tls_data_host, description, check_result):
     parsed_data.append([
-        colored(tls_data_host["host"], "green"),
-        colored(tls_data_host["ip"], "magenta"),
+        tls_data_host["host"],
+        tls_data_host["ip"],
         tls_data_host["port"],
         tls_data_host["not_before"],
-        colored(tls_data_host["not_after"], "cyan"),
+        tls_data_host["not_after"],
         description,
         check_result
     ])
@@ -109,19 +115,13 @@ def parse_tls_data(line, log_info):
     check_result = run_check_tls_cert(host)
 
     if insecure and expired:
-        description = colored(
-            f"Expired cert + insecure TLS: {', '.join(insecure)}",
-            "red"
-        )
+        description = f"Expired cert + insecure TLS: {', '.join(insecure)}"
     elif insecure:
-        description = colored(
-            f"Insecure TLS versions: {', '.join(insecure)}",
-            "red"
-        )
+        description = f"Insecure TLS versions: {', '.join(insecure)}"
     elif expired:
-        description = colored("Certificate expired", "yellow")
+        description = "Certificate expired"
     else:
-        description = colored("TLS versions OK", "green")
+        description = "TLS versions OK"
 
     parsed_data = []
     parse_line_info(parsed_data, tls_data_host, description, check_result)
@@ -130,24 +130,36 @@ def parse_tls_data(line, log_info):
 
 @try_except
 def print_table(data):
-    table = [line for dataset in data for line in dataset]
-
-    print(
-        tabulate(
-            table,
-            headers=[
-                "Host",
-                "IP",
-                "Port",
-                "Not Before",
-                "Not After",
-                "TLS Status",
-                "check-tls-cert"
-            ],
-            tablefmt="presto",
-            numalign="left"
-        )
+    rows = [line for dataset in data for line in dataset]
+    report = table(
+        "TLS Certificate Inventory",
+        "Host",
+        "IP",
+        "Port",
+        "Not Before",
+        "Not After",
+        "TLS Status",
+        "check-tls-cert",
     )
+    for row in rows:
+        status = str(row[5])
+        status_style = (
+            "green"
+            if status == "TLS versions OK"
+            else "red"
+            if "insecure" in status.lower() or "expired" in status.lower()
+            else "yellow"
+        )
+        report.add_row(
+            safe(row[0]),
+            safe(row[1]),
+            safe(row[2]),
+            safe(row[3]),
+            safe(row[4]),
+            Text(status, style=status_style),
+            safe(row[6]),
+        )
+    console.print(report)
 
 
 def run(args):
@@ -156,12 +168,22 @@ def run(args):
     """
     json_file_path = args.file
 
-    log_info = log.progress("Get all data")
+    class Progress:
+        @staticmethod
+        def status(message):
+            console.print(Text(message, style="dim"), file=sys.stderr)
+
+    log_info = Progress()
     all_data = []
 
-    with open(json_file_path, "r") as f:
-        for line in f:
+    with open(json_file_path, "r", encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
             if line.strip():
-                all_data.append(parse_tls_data(line, log_info))
+                try:
+                    all_data.append(parse_tls_data(line, log_info))
+                except RuntimeError as exc:
+                    raise RuntimeError(
+                        f"Unable to parse {json_file_path} line {line_number}: {exc}"
+                    ) from exc
 
     print_table(all_data)

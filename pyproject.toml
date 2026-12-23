@@ -3,13 +3,16 @@ name = "javali-tools"
 version = "1.0.7"
 description = "Javali Red Team Toolkit"
 authors = [{name="Sylvain Julio"}]
+readme = "README.md"
+requires-python = ">=3.9"
 dependencies = [
-    "tabulate",
-    "termcolor",
-    "tqdm",
-    "cryptography",
-    "pwn"
+    "cryptography>=41",
+    "rich>=13.7"
 ]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
 
 [project.scripts]
 javali_tools = "javali_tools.cli:main"

@@ -1,66 +1,91 @@
+"""Command-line dispatcher for the Javali tools."""
+
 import argparse
-import sys
-from . import ssl_cert_inspector
-from . import tls_table
-from . import ntlm_info
-from . import getNmapAndCensysToTable
-from . import get_ips_from_domains
+import importlib
 
 
+def _run_tool(module_name, args):
+    module = importlib.import_module(f"{__package__}.{module_name}")
+    module.run(args)
 
-def main():
-    PROGRAM_NAME = "javali_tools"
-    DESCRIPTION = "Javali Offensive Toolkit"
-    parser = argparse.ArgumentParser(prog=PROGRAM_NAME, description=DESCRIPTION)
 
-    subparsers = parser.add_subparsers(dest="command")
+def _port(value):
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
 
-    # SSL Certificate Inspector
-    SSL_CERT_COMMAND = "ssl-cert"
-    SSL_CERT_HELP = "Inspect SSL certificate"
-    ssl_parser = subparsers.add_parser(SSL_CERT_COMMAND, help=SSL_CERT_HELP)
+
+def _threads(value):
+    threads = int(value)
+    if threads < 1:
+        raise argparse.ArgumentTypeError("threads must be at least 1")
+    return threads
+
+
+def _configure_parsers(subparsers):
+    """Register commands lazily so help works without optional dependencies."""
+    ssl_parser = subparsers.add_parser("ssl-cert", help="Inspect SSL certificate")
     ssl_parser.add_argument("target", help="Hostname or IP")
-    ssl_parser.add_argument("-p", "--port", type=int, default=443, help="Port (default: 443)")
-    ssl_parser.set_defaults(func=ssl_cert_inspector.run)
+    ssl_parser.add_argument(
+        "-p", "--port", type=_port, default=443, help="Port (default: 443)"
+    )
+    ssl_parser.set_defaults(func=lambda args: _run_tool("ssl_cert_inspector", args))
 
-    # TLS Table
-    TLS_TABLE_COMMAND = "tls-table"
-    TLS_TABLE_HELP = "Parse tlsx JSON output and print TLS table"
-    tls_parser = subparsers.add_parser(TLS_TABLE_COMMAND, help=TLS_TABLE_HELP)
-    tls_parser.add_argument("file", help="JSON file generated with tlsx -j")
-    tls_parser.set_defaults(func=tls_table.run)
+    tls_parser = subparsers.add_parser(
+        "tls-table", help="Parse tlsx JSON-lines output and print a TLS table"
+    )
+    tls_parser.add_argument("file", help="JSON-lines file generated with tlsx -j")
+    tls_parser.set_defaults(func=lambda args: _run_tool("tls_table", args))
 
-    # NTLM Info
-    NTLM_INFO_COMMAND = "ntlm_info"
-    NTLM_INFO_HELP = "Extract NTLM Type2 challenge information"
-    ntlm_parser = subparsers.add_parser(NTLM_INFO_COMMAND, help=NTLM_INFO_HELP)
+    ntlm_parser = subparsers.add_parser(
+        "ntlm_info", help="Extract NTLM Type 2 challenge information"
+    )
     ntlm_parser.add_argument("url", help="Target URL (http/https/smb/rdp/smtp)")
-    ntlm_parser.set_defaults(func=ntlm_info.run)
+    ntlm_parser.set_defaults(func=lambda args: _run_tool("ntlm_info", args))
 
-    # Nmap/Censys Parser
-    NC_COMMAND = "getNmapAndCensysToTable"
-    NC_HELP = "Parse all Nmap (.gnmap) or Censys (.json) files recursively from the actual path to get a table for copy-past to excel"
-    nc_parser = subparsers.add_parser(NC_COMMAND, help=NC_HELP)
-    nc_parser.add_argument("--zip", action="store_true", help="Shortened output format")
-    nc_parser.set_defaults(func=getNmapAndCensysToTable.run)
+    nc_parser = subparsers.add_parser(
+        "getNmapAndCensysToTable",
+        help="Parse Nmap (.gnmap) or Censys (.json) files recursively",
+    )
+    nc_parser.add_argument(
+        "--zip", action="store_true", help="Print one row per host and protocol"
+    )
+    nc_parser.set_defaults(
+        func=lambda args: _run_tool("getNmapAndCensysToTable", args)
+    )
 
-    # Get IPs from Domains
-    IP_COMMAND = "get_ips_from_domains"
-    IP_HELP = "Resolve domains to IP addresses"
-    ip_parser = subparsers.add_parser(IP_COMMAND, help=IP_HELP)
+    ip_parser = subparsers.add_parser(
+        "get_ips_from_domains", help="Resolve domains to IP addresses"
+    )
     ip_parser.add_argument("file", help="File containing domains (one per line)")
-    ip_parser.add_argument("--threads", type=int, default=5, help="Number of concurrent threads (default: 5)")
-    ip_parser.set_defaults(func=get_ips_from_domains.run)
+    ip_parser.add_argument(
+        "--threads", type=_threads, default=5,
+        help="Number of concurrent threads (default: 5)"
+    )
+    ip_parser.set_defaults(func=lambda args: _run_tool("get_ips_from_domains", args))
 
-
-
-
+def main(argv=None):
+    """Run the command-line interface and return a process status code."""
+    parser = argparse.ArgumentParser(
+        prog="javali_tools", description="Javali Offensive Toolkit"
+    )
+    subparsers = parser.add_subparsers(dest="command")
+    _configure_parsers(subparsers)
     # Parse arguments
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not hasattr(args, "func"):
         parser.print_help()
-        return
+        return 0
 
     # Call the selected tool with the parsed arguments
-    args.func(args)
+    try:
+        args.func(args)
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        parser.error(str(exc))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -205,3 +205,41 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Local development environments and tool state
+.agents/
+.codex/
+.vscode/
+.idea/
+.fleet/
+.python-version
+.coverage-data/
+.tmp/
+.temp/
+.env.*
+!.env.example
+*.local
+*.swp
+*.swo
+*.orig
+*.rej
+
+# Dependency-manager lock/config files not used by this pipx-only project
+uv.lock
+poetry.lock
+pdm.lock
+pdm.toml
+
+# Operating-system metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Desktop.ini
+
+# Test, benchmark, and build reports
+.benchmarks/
+test-results/
+pytest-report.xml
+junit.xml
